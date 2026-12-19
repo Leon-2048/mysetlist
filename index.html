@@ -61,9 +61,7 @@ async function importDatabase(event){
   if(payload.app!=='MySetlist'||!Array.isArray(payload.songs)||!Array.isArray(payload.sets))throw new Error('Ce fichier ne semble pas être une sauvegarde MySetlist valide.');
   if(!confirm('Importer cette sauvegarde va remplacer tous les morceaux et toutes les setlists actuellement présents sur cet appareil. As-tu déjà sauvegardé la base actuelle ?'))return;
   const songs=payload.songs.map(s=>({...s,files:(s.files||[]).map(f=>({name:f.name,type:f.type||'',blob:base64ToBlob(f.data,f.type)}))}));
-  await new Promise((resolve,reject)=>{const tx=db.transaction([STORE,SETS],'readwrite');tx.objectStore(STORE).clear();tx.objectStore(SETS).clear();tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error)});
-  for(const s of songs)await put(STORE,s);
-  for(const s of payload.sets)await put(SETS,s);
+  await new Promise((resolve,reject)=>{const tx=db.transaction([STORE,SETS],'readwrite'),songStore=tx.objectStore(STORE),setStore=tx.objectStore(SETS);songStore.clear();setStore.clear();songs.forEach(s=>songStore.put(s));payload.sets.forEach(s=>setStore.put(s));tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error)});
   currentId=null;editingId=null;await renderSongs();showTab('songs');
   alert(songs.length+' morceau(x) et '+payload.sets.length+' setlist(s) importé(s).');
  }catch(e){alert('Import impossible : '+e.message)}
