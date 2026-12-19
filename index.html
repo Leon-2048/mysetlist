@@ -13,6 +13,11 @@
 #liveView .live-surface{position:absolute;inset:0;width:100%;height:100%;min-height:0;touch-action:pan-y;display:flex;align-items:center;justify-content:center;overflow:hidden}
 #liveView #liveContent{width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:#050607}
 #liveView .live-doc{width:100%;height:100%;height:100dvh;border:0;border-radius:0;background:#fff;display:block}
+#liveView .live-pdf-viewer{position:absolute;inset:0;width:100%;height:100%;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;background:#20242b;padding:calc(env(safe-area-inset-top) + 108px) 8px calc(env(safe-area-inset-bottom) + 82px)}
+#liveView .live-pdf-page{width:100%;margin:0 auto 10px;background:#fff;box-shadow:0 2px 12px #0008;overflow:hidden}
+#liveView .live-pdf-page canvas{display:block;width:100%;height:auto}
+#liveView .live-pdf-status{padding:20px;color:#fff;text-align:center;font-size:14px}
+
 #liveView .live-image{width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;margin:0;border-radius:0;display:block}
 #liveView .live-fallback{width:100%;height:100%;overflow:auto;padding:calc(env(safe-area-inset-top) + 64px) 20px calc(env(safe-area-inset-bottom) + 90px);display:block}
 #liveView .live-fallback .lyrics{font-size:clamp(17px,4vw,24px);line-height:1.75;white-space:pre-wrap;background:transparent;padding:0}
@@ -32,6 +37,7 @@ body.live-mode>.top,body.live-mode>.footer{display:none}
 <section id="detail" class="hidden"><div class="row between"><button class="secondary" onclick="backFromDetail()">← Bibliothèque</button><button class="secondary" onclick="editCurrent()">Modifier</button></div><div id="detailContent" style="margin-top:16px"></div></section>
 <section id="liveView" class="hidden"><div class="row between"><button class="secondary" onclick="backToLiveSet()">← Setlist</button><span class="pill">MODE LIVE</span></div><div class="live-head"><div><div id="liveSetName" class="muted small"></div><div id="liveCounter" class="live-counter"></div></div><button class="secondary" onclick="showTab('sets')">Quitter</button></div><div id="liveSurface" class="live-surface" ontouchstart="liveTouchStart(event)" ontouchend="liveTouchEnd(event)"><div id="liveContent"></div></div><div class="live-hint">Glisse à gauche ou à droite pour changer de morceau</div><div class="live-nav"><button class="secondary" onclick="liveMove(-1)">← Précédent</button><button onclick="liveMove(1)">Suivant →</button></div></section><section id="setEditor" class="hidden"><div class="row between"><button class="secondary" onclick="closeSetEditor()">← Setlists</button><span class="pill">CONCERT</span></div><h2 class="title" style="margin-top:16px">Setlist</h2><label>Nom du concert</label><input id="setName" class="field" placeholder="Ex. Burning Kebs – Supersonic"><label>Date</label><input id="setDate" class="field" type="date"><label>Ajouter un morceau</label><div class="row"><select id="addSongSelect" class="field" style="margin:0;flex:1"></select><button onclick="addToSet()">Ajouter</button></div><h3>Ordre de passage</h3><div id="setItems"></div><div class="actions" style="margin-top:14px"><button onclick="saveSet()">Enregistrer la setlist</button><button class="secondary" onclick="closeSetEditor()">Annuler</button></div></section>
 </main><div class="footer">MODE HORS LIGNE · DONNÉES STOCKÉES SUR CET APPAREIL</div>
+<script src="pdf.min.js"></script>
 <script>
 const DB='mysetlist-db',STORE='songs',SETS='sets';let db,editingId=null,currentId=null,editingSetId=null,setDraft=[];
 function openDB(){return new Promise((ok,no)=>{let q=indexedDB.open(DB,1);q.onupgradeneeded=()=>{let d=q.result;if(!d.objectStoreNames.contains(STORE))d.createObjectStore(STORE,{keyPath:'id'});if(!d.objectStoreNames.contains(SETS))d.createObjectStore(SETS,{keyPath:'id'})};q.onsuccess=()=>{db=q.result;ok()};q.onerror=()=>no(q.error)})}
@@ -62,9 +68,44 @@ function closeSetEditor(){showTab('sets')}
 let liveSetId=null,liveIndex=0,liveStartX=0;
 async function openLiveSet(id){let sets=await all(SETS),s=sets.find(x=>x.id===id);if(!s)return;if(!s.songIds.length){alert('Cette setlist ne contient aucun morceau.');return}liveSetId=id;liveIndex=0;document.body.classList.add('live-mode');await renderLive();showOnly('liveView')}
 async function backToLiveSet(){document.body.classList.remove('live-mode');showTab('sets')}
+let livePdfDocument=null,livePdfResizeTimer=null;
+async function renderLivePDF(blob){
+ const content=document.getElementById('liveContent');
+ content.innerHTML='<div id="livePdfViewer" class="live-pdf-viewer"><div class="live-pdf-status">Chargement du PDF…</div></div>';
+ try{
+  if(livePdfDocument){await livePdfDocument.destroy();livePdfDocument=null}
+  pdfjsLib.GlobalWorkerOptions.workerSrc='pdf.worker.min.js';
+  const data=await blob.arrayBuffer();
+  const task=pdfjsLib.getDocument({data});
+  livePdfDocument=await task.promise;
+  const viewer=document.getElementById('livePdfViewer');
+  if(!viewer)return;
+  viewer.innerHTML='';
+  const dpr=Math.min(window.devicePixelRatio||1,2);
+  for(let pageNo=1;pageNo<=livePdfDocument.numPages;pageNo++){
+   const page=await livePdfDocument.getPage(pageNo);
+   const base=page.getViewport({scale:1});
+   const cssWidth=Math.max(1,viewer.clientWidth-16);
+   const scale=cssWidth/base.width;
+   const viewport=page.getViewport({scale:scale*dpr});
+   const canvas=document.createElement('canvas');
+   canvas.width=Math.ceil(viewport.width);
+   canvas.height=Math.ceil(viewport.height);
+   canvas.style.width=cssWidth+'px';
+   canvas.style.height=(viewport.height/dpr)+'px';
+   canvas.setAttribute('aria-label','Page '+pageNo);
+   const wrap=document.createElement('div');wrap.className='live-pdf-page';wrap.appendChild(canvas);viewer.appendChild(wrap);
+   await page.render({canvasContext:canvas.getContext('2d'),viewport}).promise;
+  }
+ }catch(err){
+  const viewer=document.getElementById('livePdfViewer');
+  if(viewer)viewer.innerHTML='<div class="live-pdf-status">Impossible d’afficher ce PDF. Vérifie que le fichier n’est pas endommagé.</div>';
+  console.error('PDF.js:',err);
+ }
+}
 async function renderLive(){let sets=await all(SETS),set=sets.find(x=>x.id===liveSetId);if(!set)return;let songs=await all(STORE),song=songs.find(x=>x.id===set.songIds[liveIndex]);document.getElementById('liveSetName').textContent=set.name;document.getElementById('liveCounter').textContent=(liveIndex+1)+' / '+set.songIds.length;let content=document.getElementById('liveContent');if(!song){content.innerHTML='<div class="empty">Morceau introuvable</div>';return}
 let files=song.files||[],media=files.find(f=>f.type==='application/pdf'||/\\.pdf$/i.test(f.name))||files.find(f=>(f.type||'').startsWith('image/'));
-if(media){let url=URL.createObjectURL(media.blob);if(media.type==='application/pdf'||/\\.pdf$/i.test(media.name)){content.innerHTML='<iframe class="live-doc" title="'+esc(song.title)+'" src="'+url+'#toolbar=0&navpanes=0&scrollbar=0&view=Fit&zoom=page-fit"></iframe>'}else{content.innerHTML='<img class="live-image" src="'+url+'" alt="'+esc(song.title)+'">'}}
+if(media){if(media.type==='application/pdf'||/\\.pdf$/i.test(media.name)){renderLivePDF(media.blob)}else{let url=URL.createObjectURL(media.blob);content.innerHTML='<img class="live-image" src="'+url+'" alt="'+esc(song.title)+'">'}}
 else{content.innerHTML='<div class="live-fallback"><div class="muted small">'+esc(song.artist||'')+(song.key?' · '+esc(song.key):'')+'</div><h1>'+esc(song.title)+'</h1>'+(song.lyrics?'<div class="lyrics">'+esc(song.lyrics)+'</div>':'<p>Aucun PDF, photo ou texte associé à ce morceau.</p>')+(song.notes?'<h3>Notes</h3><p style="white-space:pre-wrap">'+esc(song.notes)+'</p>':'')+'</div>'}
 }
 async function liveMove(delta){let sets=await all(SETS),s=sets.find(x=>x.id===liveSetId);if(!s)return;let next=liveIndex+delta;if(next<0||next>=s.songIds.length)return;liveIndex=next;await renderLive();window.scrollTo({top:0,behavior:'smooth'})}
